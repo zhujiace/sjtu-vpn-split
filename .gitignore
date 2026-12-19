@@ -5,6 +5,9 @@
 *.ico
 *.png
 !/docs/preview.png
+!/docs/settings.png
+routes-v1.txt
+routes-v1.txt.*.tmp
 bin/
 obj/
 .vs/

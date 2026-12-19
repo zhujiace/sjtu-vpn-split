@@ -28,6 +28,7 @@ namespace Campus {
         Profile ReadProfile();
         Adapter[] Physical();
         Route[] Routes(bool saved);
+        string[] Resolve();
         Route Best(string ip);
         void Add(Route row);
         void Remove(Route row);
@@ -119,6 +120,12 @@ namespace Campus {
             }
             return rows.ToArray();
         }
+        string[] approved;
+        public string[] Resolve() {
+            var addresses=Endpoints.Validate(Endpoints.Resolve());
+            if (approved==null) approved=addresses.Select(ip=>ip+"/32").ToArray();
+            return addresses;
+        }
         public Route Best(string ip) {
             using (var input=new CimMethodParametersCollection {Arg("RemoteIPAddress",ip,CimType.String)})
             using (var opts=Options())
@@ -128,7 +135,7 @@ namespace Campus {
             }
         }
         public void Add(Route row) {
-            if (!Routing.Targets.Contains(row.Prefix)) throw new InvalidOperationException("不是交大入口地址。");
+            if (approved==null || !approved.Contains(row.Prefix)) throw new InvalidOperationException("入口地址未经解析验证。");
             using (var input=new CimMethodParametersCollection {
                 Arg("DestinationPrefix",row.Prefix,CimType.String), Arg("InterfaceIndex",row.Index,CimType.UInt32),
                 Arg("NextHop",row.Next,CimType.String), Arg("RouteMetric",(ushort)1,CimType.UInt16),
@@ -138,7 +145,7 @@ namespace Campus {
             using (var result=session.InvokeMethod(Net,Table,"Create",input,opts)) Verify(result);
         }
         public void Remove(Route row) {
-            if (!Routing.Targets.Contains(row.Prefix) || Routes(true).Any(r=>r.Prefix==row.Prefix))
+            if (approved==null || !approved.Contains(row.Prefix) || Routes(true).Any(r=>r.Prefix==row.Prefix))
                 throw new InvalidOperationException("已保护其他路由，不进行替换。");
             using (var options=Options("ActiveStore"))
             foreach (var item in session.EnumerateInstances(Net,Table,options))

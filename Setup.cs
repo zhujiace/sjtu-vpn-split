@@ -8,6 +8,7 @@ namespace Campus {
         Profile ReadProfile();
         Guid CreateProfile();
         void AddNetwork(string prefix);
+        void RemoveNetwork(string prefix);
     }
 
     internal static class Setup {
@@ -33,24 +34,29 @@ namespace Campus {
                     "/b:Eap[b:Type='26']/m:EapType/m:UseWinLogonCredentials[.='false']",ns)!=null;
             } catch(XmlException) { return false; }
         }
-        static Profile Require(IProfileSetup store,Guid id) {
+        static Profile Require(IProfileSetup store,Guid id,Preferences rules) {
             var p=store.ReadProfile();
-            if (p==null || id==Guid.Empty || p.Id!=id || !p.Disconnected ||
-                p.Networks.Except(Routing.Networks).Any())
+            if (p==null || id==Guid.Empty || p.Id!=id || !p.Disconnected)
                 throw new InvalidOperationException("VPN 配置或连接状态已变化，已暂停设置。请刷新后重试。");
+            rules.CheckProfile(p);
             return p;
         }
-        // A stopped run may leave a valid subset of the five routes. Resume it
-        // on the next click. Never remove a user profile or overwrite its settings.
-        internal static void Ensure(IProfileSetup store) {
+        // Reconcile only explicitly selected routes and pending removals tied
+        // to this profile ID. Re-read before each write. Interrupted runs resume.
+        internal static void Ensure(IProfileSetup store,Preferences rules=null) {
+            rules=rules??Preferences.Defaults();
             var p=store.ReadProfile();
             Guid id=p==null?store.CreateProfile():p.Id;
-            foreach (var prefix in Routing.Networks) {
-                p=Require(store,id);
+            foreach (var prefix in rules.Selected) {
+                p=Require(store,id,rules);
                 if (!p.Networks.Contains(prefix)) store.AddNetwork(prefix);
             }
-            p=Require(store,id);
-            if (Routing.Networks.Except(p.Networks).Any())
+            foreach(var prefix in rules.Retired) {
+                p=Require(store,id,rules);
+                if (rules.Removals(p).Contains(prefix)) store.RemoveNetwork(prefix);
+            }
+            p=Require(store,id,rules);
+            if (rules.Selected.Except(p.Networks).Any() || p.Networks.Except(rules.Selected).Any())
                 throw new InvalidOperationException("Windows 尚未保存全部分流网段。请再次点击连接以补全配置。");
         }
     }
@@ -97,7 +103,7 @@ namespace Campus {
             }
         }
         public void AddNetwork(string prefix) {
-            if (!Routing.Networks.Contains(prefix)) throw new InvalidOperationException("未知的校园网段。");
+            if (Prefix.Parse(prefix).Text!=prefix) throw new InvalidOperationException("无效的校园网段。");
             using(var input=new CimMethodParametersCollection {
                 Arg("ConnectionName",profileName,CimType.String), Arg("DestinationPrefix",prefix,CimType.String),
                 Arg("RouteMetric",(uint)1,CimType.UInt32), Arg("AllUserConnection",false,CimType.Boolean),
@@ -107,6 +113,15 @@ namespace Campus {
             using (var result=session.InvokeMethod(Vpn,"PS_VpnConnectionRoute","Add",input,options)) {
                 Verify(result);
             }
+        }
+        public void RemoveNetwork(string prefix) {
+            if (Prefix.Parse(prefix).Text!=prefix) throw new InvalidOperationException("无效的校园网段。");
+            using(var input=new CimMethodParametersCollection {
+                Arg("ConnectionName",profileName,CimType.String), Arg("DestinationPrefix",prefix,CimType.String),
+                Arg("AllUserConnection",false,CimType.Boolean), Arg("PassThru",true,CimType.Boolean)
+            })
+            using(var options=Options())
+            using(var result=session.InvokeMethod(Vpn,"PS_VpnConnectionRoute","Remove",input,options)) Verify(result);
         }
     }
 }
