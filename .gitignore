@@ -1,0 +1,36 @@
+# Build outputs and local test renders
+*.exe
+*.dll
+*.pdb
+*.ico
+*.png
+!/docs/preview.png
+bin/
+obj/
+.vs/
+.vscode/
+*.suo
+*.user
+
+# Never publish local VPN profiles, diagnostics or credentials
+*.pbk
+*.pbk.*
+*.bak
+*.pcap*
+*.etl
+*.evtx
+*.log
+*.txt
+*.zip
+*.dmp
+*.xml
+*.pem
+*.pfx
+*.key
+.env*
+local/
+captures/
+outputs/
+work/
+Thumbs.db
+Desktop.ini
