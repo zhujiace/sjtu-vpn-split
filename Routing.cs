@@ -30,17 +30,22 @@ namespace Campus {
                         throw new InvalidOperationException("检测到其他来源的入口路由 "+r.Prefix+"，已保留原设置。请先核对路由。");
                 }
             }
-            if (profile.Networks.Except(Networks).Any())
+            if (profile!=null && profile.Networks.Except(Networks).Any())
                 throw new InvalidOperationException("交大 VPN 的分流范围已变化，请先核对 Windows 配置。");
             var snapshot=new Snapshot {
                 Adapter=gateway.Alias, Gateway=gateway.Next, Ready=Targets.Length-missing.Length,
-                Stale=stale.Length, Configured=profile.Networks.Intersect(Networks).Count(),
+                Stale=stale.Length, MissingProfile=profile==null,
+                Configured=profile==null?0:profile.Networks.Intersect(Networks).Count(),
                 Active=rows.Where(r=>r.Alive && r.Alias==Ras.Profile).Select(r=>r.Prefix).Intersect(Networks).Count(),
-                Disconnected=profile.Disconnected
+                Disconnected=profile==null || profile.Disconnected
             };
+            if (apply && (snapshot.NeedsSetup || !snapshot.Disconnected))
+                throw new InvalidOperationException("当前用户的交大 VPN 尚未就绪，已停止更新入口路由。");
             if (!snapshot.NeedsRoutes) { Verify(db,gateway); return snapshot; }
             if (!apply) return snapshot;
-            if (!profile.Disconnected || snapshot.Configured!=Networks.Length || !db.ReadProfile().Disconnected)
+            var confirm=db.ReadProfile();
+            if (confirm==null || confirm.Id!=profile.Id || !confirm.Disconnected ||
+                confirm.Networks.Length!=Networks.Length || confirm.Networks.Except(Networks).Any())
                 throw new InvalidOperationException("VPN 状态或校园分流设置已变化，请刷新后重试。");
             var added=new List<Route>();
             var removed=new List<Route>();
@@ -55,7 +60,7 @@ namespace Campus {
                     removed.Add(route);
                 }
                 var result=Scan(db,false);
-                if (result.NeedsRoutes || !result.Disconnected || result.Gateway!=gateway.Next || result.Adapter!=gateway.Alias)
+                if (result.NeedsRoutes || result.NeedsSetup || !result.Disconnected || result.Gateway!=gateway.Next || result.Adapter!=gateway.Alias)
                     throw new InvalidOperationException("网络已改变，请重试。");
                 return result;
             } catch {

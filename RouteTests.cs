@@ -11,7 +11,7 @@ namespace Campus {
         readonly List<Route> saved=new List<Route>();
         readonly List<Adapter> cards=new List<Adapter>();
         int writes;
-        bool connected,failSecond,wrongBest;
+        bool connected,failSecond,wrongBest,unconfigured;
         readonly Route lan;
         RouteTests(bool withTunnel=true) {
             lan=new Route { Index=101,Alias="Wi-Fi",Next="192.0.2.1",Prefix="0.0.0.0/0",InterfaceMetric=40,Alive=true };
@@ -21,7 +21,7 @@ namespace Campus {
         }
         public Route[] Routes(bool stored) { return (stored?saved:live).ToArray(); }
         public Adapter[] Physical() { return cards.ToArray(); }
-        public Profile ReadProfile() { return new Profile { Networks=Routing.Networks,Disconnected=!connected }; }
+        public Profile ReadProfile() { return unconfigured?null:new Profile { Networks=Routing.Networks,Disconnected=!connected }; }
         public Route Best(string ip) { return wrongBest?lan:live.Single(r=>r.Prefix==ip+"/32"); }
         public void Add(Route row) {
             if (failSecond && writes==1) throw new InvalidOperationException("synthetic add error");
@@ -52,6 +52,12 @@ namespace Campus {
         }
         internal static void Run() {
             var a=new RouteTests(false);
+            a.unconfigured=true;
+            var initial=Routing.Scan(a,false);
+            Check(initial.NeedsSetup && initial.MissingProfile && initial.Disconnected && initial.Configured==0 && a.writes==0,"first run without any phonebook entry");
+            a.ExpectFailure();
+            Check(a.writes==0,"no elevated route changes before setup");
+            a.unconfigured=false;
             Check(Routing.Scan(a,false).Ready==0 && a.writes==0,"read only without tunnel");
             Check(!Routing.Scan(a,true).NeedsRoutes && a.writes==2,"Wi-Fi only");
             a=new RouteTests();
@@ -83,7 +89,7 @@ namespace Campus {
                 var args=cls.CimClassMethods["Create"].Parameters;
                 Check(args["DestinationPrefix"].CimType==CimType.String && args["RouteMetric"].CimType==CimType.UInt16 &&
                     args["InterfaceIndex"].CimType==CimType.UInt32 && args["NextHop"].CimType==CimType.String &&
-                    args["PolicyStore"].CimType==CimType.String,"local route method signature");
+                    args["PolicyStore"].CimType==CimType.String && args["PassThru"].CimType==CimType.Boolean,"local route method signature");
             }
         }
     }

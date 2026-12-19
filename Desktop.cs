@@ -21,13 +21,14 @@ using System.Windows.Automation;
 [assembly: AssemblyTitle("交大 VPN")]
 [assembly: AssemblyProduct("交大 VPN · 校园分流连接工具")]
 [assembly: AssemblyDescription("个人 Windows IKEv2 连接工具")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace Campus {
     internal class Services {
         internal virtual Session Read() { return Ras.Read(); }
         internal virtual Snapshot Inspect() { return Network.Inspect(); }
+        internal virtual Snapshot Configure() { return Network.Configure(); }
         internal virtual Snapshot Prepare(IntPtr owner) { return Network.Prepare(owner); }
         internal virtual bool Dial(IntPtr owner) { return Ras.Dial(owner); }
         internal virtual void Disconnect(IntPtr handle) { Ras.Disconnect(handle); }
@@ -119,7 +120,8 @@ namespace Campus {
                 online?"已连接校园网":exists?"正在建立连接":"未连接校园网";
             dot.Fill=halo.Fill=Color(busy||!known||checking && !online?"#347BD7":online?"#099974":exists?"#C57913":"#8095AD");
             UpdateCaption();
-            buttonText.Text=busy?(phase!=""?phase:"请稍候"):!known?"重新检查":exists?(online?"断开连接":"取消连接"):"连接校园网";
+            buttonText.Text=busy?(phase!=""?phase:"请稍候"):!known?"重新检查":exists?(online?"断开连接":"取消连接"):
+                net!=null && net.NeedsSetup?"自动配置并连接":"连接校园网";
             AutomationProperties.SetName(primary,buttonText.Text);
             primary.IsEnabled=!busy && !checking;
             primary.Background=Color(exists?"#1A506C":"#2161CE");
@@ -128,7 +130,8 @@ namespace Campus {
             gateway.ToolTip=gateway.Text;
             direct.Text=net==null?"—":net.Stale>0?"网关已变更":net.Ready==2?"2 / 2 已就绪":net.Ready+" / 2  待设置";
             direct.Foreground=Color(net==null?"#6D8091":net.NeedsRoutes?"#A05B09":"#078163");
-            campus.Text=net==null?"—":online?net.Active+" 个网段生效":net.Configured+" 个网段已配置";
+            campus.Text=net==null?"—":online?net.Active+" 个网段生效":
+                net.MissingProfile?"首次连接时自动配置":net.NeedsSetup?net.Configured+" / 5  待补全":net.Configured+" 个网段已配置";
             string tip=notice;
             bool warn=warning;
             if (phase=="") {
@@ -140,6 +143,8 @@ namespace Campus {
                     else if (online && net!=null && net.Active<5) { tip="部分校园分流路由尚未生效，请稍后刷新。"; warn=true; }
                     else if (online) tip="关闭窗口后，VPN 将保持连接。";
                     else if (exists) tip="请在 Windows 登录窗口中完成验证。";
+                    else if (net!=null && net.MissingProfile) tip="首次连接将创建 Windows 学生 VPN，并配置 5 个校园网段。";
+                    else if (net!=null && net.NeedsSetup) tip="连接时将自动补全缺少的校园网段。";
                     else if (net!=null && net.NeedsRoutes) tip="连接时会申请管理员权限，自动设置两条临时路由。";
                     else tip="请在 Windows 登录窗口中使用 jAccount 验证。";
                 }
@@ -205,13 +210,18 @@ namespace Campus {
                     var n=await Task.Run(()=>service.Inspect());
                     if (!n.Disconnected) throw new InvalidOperationException("交大 VPN 状态已变化，请刷新。");
                     net=n;
-                    if (n.Configured!=Routing.Networks.Length) throw new InvalidOperationException("原有校园网分流配置不完整，请先核对 Windows VPN。");
+                    if (n.NeedsSetup) {
+                        Phase("正在配置校园网",n.MissingProfile?"正在创建 Windows 学生 VPN 并设置校园分流…":"正在补全校园网段…");
+                        n=await Task.Run(()=>service.Configure());
+                        if (n.NeedsSetup || !n.Disconnected) throw new InvalidOperationException("配置尚未完成，请刷新后重试。");
+                        net=n;
+                    }
                     if (n.NeedsRoutes) {
                         Phase("正在设置路由","请在 Windows 权限窗口中选择“是”。");
                         n=await Task.Run(()=>service.Prepare(owner));
                     }
                     if (n.NeedsRoutes || !n.Disconnected) throw new InvalidOperationException("网络状态变化，请刷新后重试。");
-                    if (n.Configured!=5) throw new InvalidOperationException("原有校园网分流配置不完整，请先核对 Windows VPN。");
+                    if (n.NeedsSetup) throw new InvalidOperationException("配置已变化，请重新连接。");
                     net=n;
                     Phase("正在连接校园网","请在 Windows 登录窗口中完成 jAccount 验证。");
                     await View.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);

@@ -20,6 +20,7 @@ namespace Campus {
         internal bool Up;
     }
     internal sealed class Profile {
+        internal Guid Id;
         internal bool Disconnected;
         internal string[] Networks;
     }
@@ -33,7 +34,7 @@ namespace Campus {
     }
     // The same local CIM classes and methods used by VpnClient and NetTCPIP.
     // No command line, runtime script, credential dialog scraping or external service.
-    internal sealed class Provider : IDisposable,IProvider {
+    internal sealed partial class Provider : IDisposable,IProvider,IProfileSetup {
         const string Net=@"root\StandardCimv2";
         const string Vpn=@"root\Microsoft\Windows\RemoteAccess\Client";
         const string Table="MSFT_NetRoute";
@@ -53,6 +54,8 @@ namespace Campus {
             return CimMethodParameter.Create(key,value,type,CimFlags.In);
         }
         static void Verify(CimMethodResult result) {
+            if (result==null || result.ReturnValue==null || result.ReturnValue.Value==null)
+                throw new InvalidOperationException("Windows 网络服务未确认操作，请检查权限后重试。");
             uint code=Convert.ToUInt32(result.ReturnValue.Value);
             if (code!=0) throw new InvalidOperationException("Windows 网络服务返回错误 "+code+"，请刷新后重试。");
         }
@@ -66,24 +69,34 @@ namespace Campus {
                 Metric=Num(i,"RouteMetric"), InterfaceMetric=Num(i,"InterfaceMetric"),Protocol=Num(i,"Protocol"),
                 Alive=Num(i,"State")==0 };
         }
-        public Profile ReadProfile() {
+        private Profile Lookup(bool shared) {
             using (var input=new CimMethodParametersCollection {
-                Arg("Name",new string[]{Ras.Profile},CimType.StringArray), Arg("AllUserConnection",false,CimType.Boolean)
+                Arg("AllUserConnection",shared,CimType.Boolean)
             })
             using (var options=Options())
             using (var result=session.InvokeMethod(Vpn,"PS_VpnConnection","Get",input,options)) {
-                var row=Rows(result).SingleOrDefault();
-                if (row==null || Text(row,"Name")!=Ras.Profile) throw new InvalidOperationException("找不到「"+Ras.Profile+"」，请恢复 Windows VPN 配置。");
+                // An empty phone book yields no output parameters on some Windows versions.
+                if (result!=null && result.ReturnValue==null && !result.OutParameters.Any()) return null;
+                var row=Rows(result).SingleOrDefault(r=>String.Equals(Text(r,"Name"),profileName,StringComparison.OrdinalIgnoreCase));
+                if (row==null) return null;
+                if (shared) throw new InvalidOperationException("已有同名的所有用户 VPN。已保留原配置，请先处理名称冲突。");
+                Guid id;
                 var auth=(string[])Get(row,"AuthenticationMethod") ?? new string[0];
-                if (!String.Equals(Text(row,"ServerAddress"),Ras.Host,StringComparison.OrdinalIgnoreCase) ||
+                if (!Guid.TryParse(Text(row,"Guid"),out id) || id==Guid.Empty ||
+                    !String.Equals(Text(row,"ServerAddress"),Ras.Host,StringComparison.OrdinalIgnoreCase) ||
                     !String.Equals(Text(row,"TunnelType"),"Ikev2",StringComparison.OrdinalIgnoreCase) ||
                     !Convert.ToBoolean(Get(row,"SplitTunneling")) || Convert.ToBoolean(Get(row,"AllUserConnection")) ||
-                    !auth.Contains("Eap",StringComparer.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("交大 VPN 入口、协议或分流设置已改变，请先核对配置。");
+                    auth.Length!=1 || !auth.Contains("Eap",StringComparer.OrdinalIgnoreCase) ||
+                    !Setup.VerifiedPeap(Text(row,"EapConfigXmlStream")))
+                    throw new InvalidOperationException("同名 VPN 的入口、认证或分流设置不兼容。已保留原配置，请先核对。");
                 var rules=(CimInstance[])Get(row,"Routes") ?? new CimInstance[0];
-                return new Profile { Disconnected=Text(row,"ConnectionStatus")=="Disconnected",
+                return new Profile { Id=id, Disconnected=Text(row,"ConnectionStatus")=="Disconnected",
                     Networks=rules.Select(r=>Text(r,"DestinationPrefix")).Distinct().ToArray() };
             }
+        }
+        public Profile ReadProfile() {
+            Lookup(true);
+            return Lookup(false);
         }
         public Adapter[] Physical() {
             var rows=new List<Adapter>();
@@ -119,7 +132,7 @@ namespace Campus {
             using (var input=new CimMethodParametersCollection {
                 Arg("DestinationPrefix",row.Prefix,CimType.String), Arg("InterfaceIndex",row.Index,CimType.UInt32),
                 Arg("NextHop",row.Next,CimType.String), Arg("RouteMetric",(ushort)1,CimType.UInt16),
-                Arg("PolicyStore","ActiveStore",CimType.String)
+                Arg("PolicyStore","ActiveStore",CimType.String), Arg("PassThru",true,CimType.Boolean)
             })
             using (var opts=Options())
             using (var result=session.InvokeMethod(Net,Table,"Create",input,opts)) Verify(result);

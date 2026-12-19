@@ -10,24 +10,32 @@ using System.Threading;
 namespace Campus {
     internal static class Tests {
         private class Fake : Services {
-            internal int elevated,dials,ends;
-            internal bool connected,prepared,decline,cancel,fail,missing;
+            internal int elevated,dials,ends,setups;
+            internal bool connected,prepared,decline,cancel,fail,missing,first,setupError;
             internal override Snapshot Inspect() {
                 if(fail) throw new InvalidOperationException("未找到可用的物理网关，请先连接 Wi-Fi 或网线。");
                 return new Snapshot { Adapter="Wi-Fi",Gateway="192.0.2.1",Ready=prepared?2:0,
-                    Configured=missing?4:5,Active=connected?5:0, Disconnected=!connected };
+                    MissingProfile=first, Configured=first?0:missing?4:5,Active=connected?5:0, Disconnected=!connected };
             }
             internal override Session Read() {
                 return new Session { Connected=connected,Handle=connected?new IntPtr(42):IntPtr.Zero,Elapsed=connected?(TimeSpan?)TimeSpan.FromSeconds(3665):null };
             }
+            internal override Snapshot Configure() {
+                ++setups;
+                if (setupError) throw new InvalidOperationException("模拟设置失败");
+                first=false;
+                missing=false;
+                return Inspect();
+            }
             internal override Snapshot Prepare(IntPtr owner) {
+                if (first || missing) throw new Exception("Incomplete profile");
                 ++elevated;
                 if (decline) throw new OperationCanceledException("已取消管理员授权，未发起 VPN 连接。");
                 prepared=true;
                 return Inspect();
             }
             internal override bool Dial(IntPtr owner) {
-                if (!prepared || connected) throw new Exception("Unexpected dial");
+                if (!prepared || connected || first || missing) throw new Exception("Unexpected dial");
                 ++dials;
                 connected=!cancel;
                 return connected;
@@ -58,17 +66,21 @@ namespace Campus {
         }
         private static async Task Suite(bool live) {
             RouteTests.Run();
-            var fake=new Fake();
+            SetupTests.Run();
+            var fake=new Fake { first=true };
             var d=new Desktop(fake);
             await d.Refresh(false);
             Save(d,"Offline");
-            Check(fake.dials==0 && fake.elevated==0,"passive startup");
+            Check(fake.dials==0 && fake.elevated==0 && fake.setups==0 && Label(d,"ActionText")=="自动配置并连接","passive first startup");
+            fake.setupError=true; await d.Act();
+            Check(fake.setups==1 && fake.elevated==0 && fake.dials==0,"no elevation or dial on setup failure");
+            fake.setupError=false;
             fake.decline=true; await d.Act();
-            Check(fake.elevated==1 && fake.dials==0 && !fake.connected,"UAC cancelled");
+            Check(fake.setups==2 && !fake.first && fake.elevated==1 && fake.dials==0 && !fake.connected,"configured before UAC cancellation");
             fake.decline=false; fake.cancel=true; await d.Act();
             Check(fake.elevated==2 && fake.dials==1 && !fake.connected,"system logon cancelled");
             fake.cancel=false; await d.Act();
-            Check(fake.elevated==2 && fake.dials==2 && fake.connected && Label(d,"ActionText")=="断开连接","no duplicate routes");
+            Check(fake.setups==2 && fake.elevated==2 && fake.dials==2 && fake.connected && Label(d,"ActionText")=="断开连接","no duplicate setup or routes");
             Save(d,"Online");
             await d.Act();
             Check(fake.ends==1 && !fake.connected && Label(d,"ActionText")=="连接校园网","disconnect and refresh");
@@ -76,11 +88,16 @@ namespace Campus {
             Check(!fake.connected && fake.dials==2 && Label(d,"Info").Contains("物理网关"),"no gateway");
             Save(d,"NoGateway");
             fake.fail=false; fake.missing=true; await d.Act();
-            Check(!fake.connected && fake.dials==2,"fail closed on incomplete split routes");
+            Check(fake.connected && fake.dials==3 && !fake.missing && fake.setups==3,"repair missing route before dialing");
             fake.missing=false; fake.connected=true; await d.Refresh(true);
             fake.fail=true; await d.Refresh(true);
             await d.Act();
             Check(!fake.connected && fake.ends==2,"can hang up even after network loss");
+            var fresh=new Fake { first=true };
+            var ui=new Desktop(fresh);
+            await ui.Refresh(false);
+            await ui.Act();
+            Check(fresh.setups==1 && fresh.elevated==1 && fresh.dials==1 && fresh.connected,"one-click first connection");
             if (!live) return;
             var actual=new Desktop(new Services());
             await actual.Refresh(false);

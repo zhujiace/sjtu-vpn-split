@@ -11,7 +11,8 @@ namespace Campus {
     internal sealed class Snapshot {
         internal string Adapter, Gateway;
         internal int Ready, Stale, Configured, Active;
-        internal bool Disconnected;
+        internal bool Disconnected, MissingProfile;
+        internal bool NeedsSetup { get { return MissingProfile || Configured!=Routing.Networks.Length; } }
         internal bool NeedsRoutes { get { return Ready!=2 || Stale!=0; } }
     }
     internal static class Network {
@@ -20,6 +21,13 @@ namespace Campus {
         }
         internal static Snapshot Inspect(bool apply=false) {
             using(var provider=new Provider()) return Routing.Scan(provider,apply);
+        }
+        internal static Snapshot Configure() {
+            if (Ras.Read().Exists) throw new InvalidOperationException("交大 VPN 正在使用，请断开后重试。");
+            using (var provider=new Provider()) {
+                Setup.Ensure(provider);
+                return Routing.Scan(provider,false);
+            }
         }
         private static bool Admin {
             get { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }

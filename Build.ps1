@@ -9,11 +9,11 @@ try {
     if ($LASTEXITCODE) { throw 'Icon compilation failed.' }
     & .\Icon.exe
     if ($LASTEXITCODE) { throw 'Icon generation failed.' }
-    $source = @("/r:$mi",'/resource:Window.xaml,Window.xaml','/win32manifest:App.manifest','/win32icon:Campus.ico','Desktop.cs','Ras.cs','Network.cs','Routing.cs','Provider.cs','Art.cs')
+    $source = @("/r:$mi",'/resource:Window.xaml,Window.xaml','/win32manifest:App.manifest','/win32icon:Campus.ico','Desktop.cs','Ras.cs','Network.cs','Routing.cs','Provider.cs','Setup.cs','Art.cs')
     & "$fx\csc.exe" @options /target:winexe /out:Campus.exe @source
     if ($LASTEXITCODE) { throw 'App compilation failed.' }
     if ($Test -or $LiveTest) {
-        & "$fx\csc.exe" @options /out:Tests.exe /main:Campus.Tests @source Tests.cs RouteTests.cs
+        & "$fx\csc.exe" @options /out:Tests.exe /main:Campus.Tests @source Tests.cs RouteTests.cs SetupTests.cs
         if ($LASTEXITCODE) { throw 'Test compilation failed.' }
         if ($LiveTest) { & .\Tests.exe --live } else { & .\Tests.exe }
         if ($LASTEXITCODE) { throw 'Tests failed.' }
